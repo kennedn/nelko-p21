@@ -20,83 +20,114 @@ DEFAULT_FONT_SIZE = 30
 DEFAULT_DENSITY = 7
 DEFAULT_COPIES = 1
 DEFAULT_DEVICE = "/dev/rfcomm0"
+VALID_ROTATIONS = (0, 90, 180, 270)
 
-def load_image(image_path, preview=False, threshold=180) -> bytes:
+
+def rotate_label(img: Image.Image, rotation: int) -> Image.Image:
+    """Rotate label content clockwise and fit it on a label-sized canvas."""
+    if rotation not in VALID_ROTATIONS:
+        raise ValueError(f"rotation must be one of {VALID_ROTATIONS}")
+
+    # Pillow uses positive angles for counter-clockwise rotation.
+    rotated = img.rotate(-rotation, expand=True, fillcolor=255)
+    rotated.thumbnail((LABEL_WIDTH_PX, LABEL_HEIGHT_PX), Image.Resampling.LANCZOS)
+
+    canvas = Image.new(rotated.mode, (LABEL_WIDTH_PX, LABEL_HEIGHT_PX), 255)
+    offset = (
+        (LABEL_WIDTH_PX - rotated.width) // 2,
+        (LABEL_HEIGHT_PX - rotated.height) // 2,
+    )
+    canvas.paste(rotated, offset)
+    return canvas
+
+
+def pack_for_printer(img: Image.Image, preview: bool = False) -> bytes:
+    """Preview a readable label and pack it in the printer's 96x284 orientation."""
+    if preview:
+        img.show(title="Label preview")
+
+    printer_image = img.rotate(-90, expand=True, fillcolor=255).convert("1")
+    bitdata = printer_image.tobytes()
+    if len(bitdata) != EXPECTED_BYTES:
+        raise ValueError(
+            f"expected {EXPECTED_BYTES} bitmap bytes, got {len(bitdata)}"
+        )
+    return bitdata
+
+
+def load_image(image_path, preview=False, threshold=180, rotation=0) -> bytes:
     """
-    Load an image, normalize it to a clean 1-bit 96×284 bitmap for the printer.
+    Load an image, rotate it on the label, and return the printer bitmap.
     """
     img = Image.open(image_path)
 
     # Work in grayscale
     img = ImageOps.grayscale(img)
 
-    # Rotate so the longer side is vertical (to match 96×284)
-    if img.width > img.height:
-        img = img.rotate(90, expand=True, fillcolor=255)
-
-    img.thumbnail((ROTATED_WIDTH_PX, ROTATED_HEIGHT_PX), Image.LANCZOS)
+    img.thumbnail((LABEL_WIDTH_PX, LABEL_HEIGHT_PX), Image.Resampling.LANCZOS)
+    img = rotate_label(img, rotation)
     img = img.point(lambda p: 0 if p < threshold else 255, mode="1")
+    return pack_for_printer(img, preview)
 
-    if preview:
-        img.rotate(-90, expand=True, fillcolor=255).show(title="Image label (printer orientation 96×284)")
-
-    bitdata = img.tobytes()
-    if len(bitdata) < EXPECTED_BYTES:
-        bitdata = bitdata.ljust(EXPECTED_BYTES, b"\xff")
-    elif len(bitdata) > EXPECTED_BYTES:
-        bitdata = bitdata[:EXPECTED_BYTES]
-
-    return bitdata
 
 def render_text_label(text: str, width: int = LABEL_WIDTH_PX, height: int = LABEL_HEIGHT_PX,
-    font: str = DEFAULT_FONT, font_size: int = DEFAULT_FONT_SIZE, preview: bool = False) -> bytes:
+    font: str = DEFAULT_FONT, font_size: int = DEFAULT_FONT_SIZE,
+    preview: bool = False, rotation: int = 0) -> bytes:
     """
-    Render centered bold text into a 284x96 image,
-    rotate to 96x284 for the printer, and return packed bitmap bytes.
+    Render centered text, reducing the font size if needed to avoid clipping.
     """
-    img = Image.new("1", (width, height), 1)  # white background
+    if rotation not in VALID_ROTATIONS:
+        raise ValueError(f"rotation must be one of {VALID_ROTATIONS}")
+    if font_size < 1:
+        raise ValueError("font_size must be at least 1")
+
+    # A quarter-turn uses a portrait drawing surface. Drawing onto the final
+    # landscape canvas first would clip the text before it was rotated.
+    if rotation in (90, 270):
+        drawing_width, drawing_height = height, width
+    else:
+        drawing_width, drawing_height = width, height
+
+    img = Image.new("1", (drawing_width, drawing_height), 1)
     draw = ImageDraw.Draw(img)
-    font = ImageFont.truetype(font_manager.findfont(font), font_size)
-    # Measure multiline text
-    bbox = draw.multiline_textbbox(
-        (0, 0),
-        text,
-        font=font,
-        spacing=4,
-        align="center"
-    )
+    font_path = font_manager.findfont(font)
+    padding = 4
+    spacing = 4
+
+    # Treat --font-size as the maximum. Find the largest size that leaves a
+    # small margin on every side, including for multiline strings.
+    for fitted_size in range(font_size, 0, -1):
+        fitted_font = ImageFont.truetype(font_path, fitted_size)
+        bbox = draw.multiline_textbbox(
+            (0, 0), text, font=fitted_font, spacing=spacing, align="center"
+        )
+        text_w = bbox[2] - bbox[0]
+        text_h = bbox[3] - bbox[1]
+        if (
+            text_w <= drawing_width - (padding * 2)
+            and text_h <= drawing_height - (padding * 2)
+        ):
+            break
+
     text_w = bbox[2] - bbox[0]
     text_h = bbox[3] - bbox[1]
 
     # Center it
-    x = (width - text_w) // 2 - bbox[0]
-    y = (height - text_h) // 2 - bbox[1]
+    x = (drawing_width - text_w) // 2 - bbox[0]
+    y = (drawing_height - text_h) // 2 - bbox[1]
 
     # Draw multiline text
     draw.multiline_text(
         (x, y),
         text,
-        font=font,
+        font=fitted_font,
         fill=0,
-        spacing=4,
+        spacing=spacing,
         align="center"
     )
 
-    if preview:
-        img.show(title="Text label (readable orientation)")
-
-    rotated = img.rotate(-90, expand=True)
-
-    if rotated.size != (ROTATED_WIDTH_PX, ROTATED_HEIGHT_PX):
-        rotated = rotated.resize((ROTATED_WIDTH_PX, ROTATED_HEIGHT_PX), Image.NEAREST)
-
-    bitdata = rotated.tobytes()
-    if len(bitdata) < EXPECTED_BYTES:
-        bitdata = bitdata.ljust(EXPECTED_BYTES, b"\xff")
-    elif len(bitdata) > EXPECTED_BYTES:
-        bitdata = bitdata[:EXPECTED_BYTES]
-
-    return bitdata
+    img = rotate_label(img, rotation)
+    return pack_for_printer(img, preview)
 
 
 def build_print_command(imagedata: bytes, density: int, copies: int) -> bytes:
@@ -180,6 +211,13 @@ def parse_args() -> argparse.Namespace:
         help=f"Serial device for printer (default: {DEFAULT_DEVICE}).",
     )
     parser.add_argument(
+        "--rotation",
+        type=int,
+        choices=VALID_ROTATIONS,
+        default=0,
+        help="Rotate label content clockwise in degrees (default: 0).",
+    )
+    parser.add_argument(
         "--preview-only",
         action="store_true",
         help=(
@@ -197,31 +235,35 @@ def main() -> None:
     if args.preview_only:
         # Preview path: show only pre-rotated / human-readable images, no printing.
         if args.image:
-            load_image(str(args.image), preview=True)
+            load_image(str(args.image), preview=True, rotation=args.rotation)
         else:
             render_text_label(
                 text=args.text,
                 font=args.font_name,
                 font_size=args.font_size,
                 preview=True,
+                rotation=args.rotation,
             )
         return
 
     # Normal print path, no preview.
     if args.image:
-        bitdata = load_image(str(args.image), preview=False)
+        bitdata = load_image(
+            str(args.image), preview=False, rotation=args.rotation
+        )
     else:
         bitdata = render_text_label(
             text=args.text,
             font=args.font_name,
             font_size=args.font_size,
             preview=False,
+            rotation=args.rotation,
         )
 
     command = build_print_command(bitdata, args.density, args.copies)
     response = send_to_printer(args.device, command)
 
-    if response is not None:
+    if response is not None and len(response) > 0:
         print(response)
 
 

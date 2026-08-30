@@ -5,6 +5,14 @@ A Python command-line tool for printing text and images to a **Nelko P21 Bluetoo
 
 ## Prerequisites
 
+### Install uv
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then:
+
+```bash
+uv sync
+```
+
 ### Ensure the current user is in the `dialout` group
 
 This allows access to `/dev/rfcomm0` without root:
@@ -57,14 +65,14 @@ You should now see `/dev/rfcomm0`.
 ### Print a text label
 
 ```bash
-./p21.py --text "100Ω" # Single line
-./p21.py --text $'100\n(Ω)' # Multi line
+uv run p21.py --text "100Ω" # Single line
+uv run p21.py --text $'100\n(Ω)' # Multi line
 ```
 
 ### Print an image
 
 ```bash
-./p21.py --image test-template.png
+uv run p21.py --image test-template.png
 ```
 
 ### Preview only (no printing)
@@ -72,8 +80,8 @@ You should now see `/dev/rfcomm0`.
 Display the generated label instead of printing it so you can sanity-check layout and waste less tape:
 
 ```bash
-./p21.py --text "100Ω" --preview-only
-./p21.py --image test-template.png --preview-only
+uv run p21.py --text "100Ω" --preview-only
+uv run p21.py --image test-template.png --preview-only
 ```
 
 ## Acknowledgements
